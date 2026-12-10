@@ -1,122 +1,80 @@
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { FormProvider, useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { Link } from "react-router-dom";
+import { LifeBuoy, Send } from "lucide-react";
+import PropTypes from "prop-types";
 import emailjs from "@emailjs/browser";
-import { toast } from "react-toastify";
+import api from "@/lib/api";
+import { PhoneField } from "@/features/auth/PhoneField";
+import { phoneSchema } from "@/features/auth/schemas";
+import { Button, Input, Select, Textarea } from "@/components/ui/controls";
 
-const Contact = () => {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [subject, setSubject] = useState("");
-  const [message, setMessage] = useState("");
-  const [loading, setLoading] = useState(false);
-
-  const navigateTo = useNavigate();
-  const handleContactForm = (e) => {
-    e.preventDefault();
-    setLoading(true);
-
-    const templateParams = {
-      name,
-      email,
-      phone,
-      subject,
-      message,
-    };
-
-    emailjs
-      .send(
-        "service_v01mtcu",
-        "template_3a1r5xp",
-        templateParams,
-        "YcOimjllS64zn4ghK"
-      )
-      .then(() => {
-        toast.success("Thank You! Your message has been sent successfully.");
-        setLoading(false);
-        navigateTo("/");
-      })
-      .catch((err) => {
-        toast.error("Failed to send message.");
-        setLoading(false);
-      });
-  };
-
-  return (
-    <>
-      <section className="w-full ml-0 m-0 h-fit px-5 pt-20 lg:pl-[320px] flex flex-col min-h-screen py-4 justify-start">
-        <div className="bg-white mx-auto w-full h-auto px-2 flex flex-col gap-4 items-center py-4 justify-center rounded-md">
-          <form
-            className="flex flex-col gap-5 w-full"
-            onSubmit={handleContactForm}
-          >
-            <h3
-              className={`text-[#D6482B] text-xl font-semibold mb-2 min-[480px]:text-xl md:text-2xl lg:text-3xl`}
-            >
-              Contact Us
-            </h3>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Your Name</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full mt-1 p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6482B]"
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Your Email</label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full mt-1 p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6482B]"
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Your Phone</label>
-              <input
-                type="number"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="w-full mt-1 p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6482B]"
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Subject</label>
-              <input
-                type="text"
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-full mt-1 p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6482B]"
-                required
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Message</label>
-              <textarea
-                rows={7}
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                className="w-full mt-1 p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#D6482B]"
-                required
-              />
-            </div>
-
-            <button
-              className="bg-[#d6482b] mx-auto font-semibold hover:bg-[#b8381e] text-xl transition-all duration-300 py-2 px-4 rounded-md text-white my-4"
-              type="submit"
-            >
-              {loading ? "Sending Message..." : "Send Message"}
-            </button>
-          </form>
-        </div>
-      </section>
-    </>
-  );
+const subjects = ["General inquiry", "Auction support", "Account support", "Commission question"];
+const contactSchema = z.object({
+  name: z.string().trim().min(2, "Enter your name.").max(100),
+  email: z.email("Enter a valid email address.").max(254),
+  phone: z.literal("").or(phoneSchema),
+  subject: z.enum(subjects, { error: "Select a subject." }),
+  message: z.string().trim().min(10, "Enter at least 10 characters.").max(2000),
+});
+const config = {
+  service: import.meta.env.VITE_EMAILJS_SERVICE_ID,
+  template: import.meta.env.VITE_EMAILJS_TEMPLATE_ID,
+  publicKey: import.meta.env.VITE_EMAILJS_PUBLIC_KEY,
 };
+const mockDelivery = import.meta.env.DEV && import.meta.env.VITE_LOCAL_CONTACT === "true";
+const configured = mockDelivery || Boolean(config.service && config.template && config.publicKey);
 
-export default Contact;
+function Field({ id, label, error, children }) {
+  return <div className="grid gap-1.5">
+    <label className="text-sm font-semibold" htmlFor={id}>{label}</label>{children}
+    {error && <p id={`${id}-error`} className="text-sm text-destructive" role="alert">{error}</p>}
+  </div>;
+}
+Field.propTypes = { id: PropTypes.string.isRequired, label: PropTypes.string.isRequired, error: PropTypes.string, children: PropTypes.node };
+
+export default function Contact() {
+  const [result, setResult] = useState("");
+  const form = useForm({
+    resolver: zodResolver(contactSchema), defaultValues: { name: "", email: "", phone: "", subject: "", message: "" },
+  });
+  const { register, handleSubmit, reset, formState: { errors, isSubmitting } } = form;
+  const field = (name) => ({ id: name, "aria-invalid": Boolean(errors[name]), "aria-describedby": errors[name] ? `${name}-error` : undefined, ...register(name) });
+  async function send(data) {
+    if (!configured) return;
+    setResult("");
+    try {
+      if (mockDelivery) await api.post("/dev/contact", data);
+      else await emailjs.send(config.service, config.template, data, { publicKey: config.publicKey });
+      reset();
+      setResult("sent");
+    } catch {
+      setResult("failed");
+    }
+  }
+  return <div className="shell section-space max-w-5xl">
+    <header className="page-intro"><h1 className="display-title">Contact StarkBid</h1><p className="muted-copy">Get help with your account, auction, or commission.</p></header>
+    <div className="grid items-start gap-5 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <FormProvider {...form}><form className="editorial-card grid gap-4 p-5 sm:p-6" onSubmit={handleSubmit(send)} noValidate aria-label="Contact StarkBid">
+        {!configured && <p className="rounded-lg bg-secondary p-3 muted-copy" role="status">Message delivery is currently unavailable.</p>}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field id="name" label="Full name" error={errors.name?.message}><Input {...field("name")} autoComplete="name" maxLength={100} /></Field>
+          <Field id="email" label="Email" error={errors.email?.message}><Input {...field("email")} type="email" autoComplete="email" maxLength={254} /></Field>
+        </div>
+        <PhoneField label="Phone (optional)" optional />
+        <Field id="subject" label="Subject" error={errors.subject?.message}><Select {...field("subject")}><option value="">Select a subject</option>{subjects.map((subject) => <option key={subject}>{subject}</option>)}</Select></Field>
+        <Field id="message" label="Message" error={errors.message?.message}><Textarea {...field("message")} rows={6} maxLength={2000} /></Field>
+        <Button type="submit" disabled={!configured || isSubmitting} className="justify-self-start"><Send size={16} /> {isSubmitting ? "Sending…" : "Send message"}</Button>
+        {result === "sent" && <p role="status" className="text-sm font-semibold text-primary">{mockDelivery ? "Message saved to the local outbox." : "Your message was sent."}</p>}
+        {result === "failed" && <p role="alert" className="text-sm text-destructive">We could not send your message. Try again.</p>}
+      </form></FormProvider>
+      <aside className="editorial-card space-y-3 p-5"><LifeBuoy className="text-primary" size={22} aria-hidden="true" />
+        <h2 className="text-lg font-bold">Need help with an auction?</h2>
+        <p className="muted-copy">Read how bidding and settlement work before submitting your question.</p>
+        <Link to="/how-it-works-info" className="text-link text-sm">How StarkBid works</Link>
+      </aside>
+    </div>
+  </div>;
+}

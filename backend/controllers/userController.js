@@ -1,142 +1,109 @@
 import { catchAsyncErrors } from "../middlewares/catchAsyncErrors.js";
 import ErrorHandler from "../middlewares/error.js";
+import { saveWithMedia } from "../integrations/media.js";
+import { ownUser } from "../presenters/publicData.js";
+import { cookieName, createSession, revokeSession } from "../services/sessions.js";
 import { User } from "../models/userSchema.js";
-import { v2 as cloudinary } from "cloudinary";
-import { generateToken } from "../utils/jwtToken.js";
+import { authenticate, changeProfileImage, ensureEmailAvailable, leaderboard, profile, registerAccount, updateProfile } from "../services/accounts.js";
+import { completeRecovery, deliverRecovery, prepareRecovery } from "../services/recovery.js";
+import { changePassword, confirmEmailChange, prepareEmailChange, replaceOtherSessions, updatePayout } from "../services/accountSecurity.js";
+import { ok } from "../http/responses.js";
 
-export const register = catchAsyncErrors(async (req, res, next) => {
-  if (!req.files || Object.keys(req.files).length === 0) {
-    return next(new ErrorHandler("Profile Image Required.", 400));
-  }
+async function respondWithSession(req, res, user, message, status) {
+  const settings = req.app.locals.settings;
+  const token = await createSession(user, settings);
+  res.cookie(cookieName, token, { ...settings.cookie, maxAge: settings.cookieSeconds * 1000 });
+  return ok(res, { message, user: ownUser(user), sessionExpiresAt: new Date(Date.now() + settings.cookieSeconds * 1000) }, status);
+}
 
-  const { profileImage } = req.files;
-
-  const allowedFormats = ["image/png", "image/jpeg", "image/webp"];
-  if (!allowedFormats.includes(profileImage.mimetype)) {
-    return next(new ErrorHandler("File format not supported.", 400));
-  }
-
-  const {
-    userName,
-    email,
-    password,
-    phone,
-    address,
-    role,
-    bankAccountNumber,
-    bankAccountName,
-    bankName,
-    easypaisaAccountNumber,
-    paypalEmail,
-  } = req.body;
-
-  if (!userName || !email || !phone || !password || !address || !role) {
-    return next(new ErrorHandler("Please fill full form.", 400));
-  }
-  if (role === "Auctioneer") {
-    if (!bankAccountName || !bankAccountNumber || !bankName) {
-      return next(
-        new ErrorHandler("Please provide your full bank details.", 400)
-      );
-    }
-    if (!easypaisaAccountNumber) {
-      return next(
-        new ErrorHandler("Please provide your easypaisa account number.", 400)
-      );
-    }
-    if (!paypalEmail) {
-      return next(new ErrorHandler("Please provide your paypal email.", 400));
-    }
-  }
-  const isRegistered = await User.findOne({ email });
-  if (isRegistered) {
-    return next(new ErrorHandler("User already registered.", 400));
-  }
-  const cloudinaryResponse = await cloudinary.uploader.upload(
-    profileImage.tempFilePath,
-    {
-      folder: "MERN_AUCTION_PLATFORM_USERS",
-    }
-  );
-  if (!cloudinaryResponse || cloudinaryResponse.error) {
-    console.error(
-      "Cloudinary error:",
-      cloudinaryResponse.error || "Unknown cloudinary error."
-    );
-    return next(
-      new ErrorHandler("Failed to upload profile image to cloudinary.", 500)
-    );
-  }
-  const user = await User.create({
-    userName,
-    email,
-    password,
-    phone,
-    address,
-    role,
-    profileImage: {
-      public_id: cloudinaryResponse.public_id,
-      url: cloudinaryResponse.secure_url,
-    },
-    paymentMethods: {
-      bankTransfer: {
-        bankAccountNumber,
-        bankAccountName,
-        bankName,
-      },
-      easypaisa: {
-        easypaisaAccountNumber,
-      },
-      paypal: {
-        paypalEmail,
-      },
-    },
-  });
-  generateToken(user, "User Registered.", 201, res);
+export const register = catchAsyncErrors(async (req, res) => {
+  await ensureEmailAvailable(req.body.email);
+  const user = req.imageBuffer ? await saveWithMedia(req, "MERN_AUCTION_PLATFORM_USERS", (image) => registerAccount(req.body, image)) :
+    await registerAccount(req.body);
+  await respondWithSession(req, res, user, "User registered.", 201);
 });
 
-export const login = catchAsyncErrors(async (req, res, next) => {
+export const login = catchAsyncErrors(async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) {
-    return next(new ErrorHandler("Please fill full form."));
-  }
-  const user = await User.findOne({ email }).select("+password");
-  if (!user) {
-    return next(new ErrorHandler("Invalid credentials.", 400));
-  }
-  const isPasswordMatch = await user.comparePassword(password);
-  if (!isPasswordMatch) {
-    return next(new ErrorHandler("Invalid credentials.", 400));
-  }
-  generateToken(user, "Login successfully.", 200, res);
+  const user = await authenticate(email, password);
+  await respondWithSession(req, res, user, "Login successful.", 200);
 });
 
-export const getProfile = catchAsyncErrors(async (req, res, next) => {
-  const user = req.user;
-  res.status(200).json({
-    success: true,
-    user,
-  });
+export const getProfile = catchAsyncErrors(async (req, res) => {
+  ok(res, { user: await profile(req.user), sessionExpiresAt: req.sessionExpiresAt });
+});
+export const patchProfile = catchAsyncErrors(async (req, res) => {
+  ok(res, { user: await updateProfile(req.user, req.body) });
 });
 
-export const logout = catchAsyncErrors(async (req, res, next) => {
-  res
-    .status(200)
-    .cookie("token", "", {
-      expires: new Date(Date.now()),
-      httpOnly: true,
-    })
-    .json({
-      success: true,
-      message: "Logout Successfully.",
-    });
+export const logout = catchAsyncErrors(async (req, res) => {
+  await revokeSession(req.sessionId);
+  res.clearCookie(cookieName, req.app.locals.settings.cookie);
+  ok(res, { message: "Logged out." });
 });
 
-export const fetchLeaderboard = catchAsyncErrors(async (req, res, next) => {
-  const users = await User.find({ moneySpent: { $gt: 0 } });
-  const leaderboard = users.sort((a, b) => b.moneySpent - a.moneySpent);
-  res.status(200).json({
-    success: true,
-    leaderboard,
-  });
+export const fetchLeaderboard = catchAsyncErrors(async (req, res) => {
+  ok(res, { leaderboard: await leaderboard() });
+});
+
+export function requestRecovery(req, res, next) {
+  const { settings, mailer, logger } = req.app.locals;
+  if (!settings.recovery || !mailer) {
+    return next(new ErrorHandler("Password recovery is unavailable.", 503, "RECOVERY_UNAVAILABLE"));
+  }
+  // Keep account-dependent database and SMTP work out of the response timing.
+  ok(res, { message: "If the account can be recovered, a link will be sent." }, 202);
+  void prepareRecovery(req.body.email, settings.recovery)
+    .then((notification) => notification && deliverRecovery(mailer, notification))
+    .catch(() => logger.warn({ requestId: req.id, event: "recovery_delivery_failed" }));
+}
+
+export const resetPassword = catchAsyncErrors(async (req, res, next) => {
+  if (!req.app.locals.settings.recovery) {
+    return next(new ErrorHandler("Password recovery is unavailable.", 503, "RECOVERY_UNAVAILABLE"));
+  }
+  await completeRecovery(req.body);
+  res.clearCookie(cookieName, req.app.locals.settings.cookie);
+  ok(res, { message: "Password reset. Sign in to continue." });
+});
+
+export const changeOwnPassword = catchAsyncErrors(async (req, res) => {
+  await changePassword(req.user, req.body);
+  res.clearCookie(cookieName, req.app.locals.settings.cookie);
+  ok(res, { message: "Password changed. Sign in again." });
+});
+
+export const revokeOtherSessions = catchAsyncErrors(async (req, res) => {
+  const user = await replaceOtherSessions(req.user, req.body);
+  await respondWithSession(req, res, user, "Other sessions have been signed out.", 200);
+});
+
+export const patchPayout = catchAsyncErrors(async (req, res) => {
+  const user = await updatePayout(req.user, req.body);
+  await respondWithSession(req, res, user, "Payout details updated. Other sessions have been signed out.", 200);
+});
+
+export const requestEmailChange = catchAsyncErrors(async (req, res) => {
+  const { settings, mailer, logger } = req.app.locals;
+  if (!settings.recovery || !mailer) throw new ErrorHandler("Email verification is unavailable.", 503);
+  const notification = await prepareEmailChange(req.user, req.body, settings.recovery);
+  ok(res, { message: "If the address can be used, a verification link will be sent." }, 202);
+  if (notification) void mailer.send(notification).catch(() => logger.warn({ requestId: req.id, event: "email_verification_delivery_failed" }));
+});
+
+export const verifyEmailChange = catchAsyncErrors(async (req, res) => {
+  if (!req.app.locals.settings.recovery) throw new ErrorHandler("Email verification is unavailable.", 503);
+  const user = await confirmEmailChange(req.user, req.body.token);
+  await respondWithSession(req, res, user, "Email verified and updated.", 200);
+});
+
+export const patchProfileImage = catchAsyncErrors(async (req, res) => {
+  const user = await saveWithMedia(req, "MERN_AUCTION_PLATFORM_USERS", (image) => changeProfileImage(req.user, image), false,
+    (publicId) => User.exists({ "profileImage.public_id": publicId }));
+  ok(res, { message: "Profile image updated.", user });
+});
+
+export const deleteProfileImage = catchAsyncErrors(async (req, res) => {
+  const user = await changeProfileImage(req.user);
+  ok(res, { message: "Profile image removed.", user });
 });

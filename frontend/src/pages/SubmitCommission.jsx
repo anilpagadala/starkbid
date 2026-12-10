@@ -1,76 +1,115 @@
-import { postCommissionProof } from "@/store/slices/commissionSlice";
-import React, { useState } from "react";
-import { useDispatch, useSelector } from "react-redux";
+import { useRef, useState } from "react";
+import { FormProvider, useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import PropTypes from "prop-types";
+import { Button, Table } from "@/components/ui/controls";
+import { FormField, ImageField, RequestFeedback } from "@/components/common/FormFields";
+import { State } from "@/components/common/States";
+import { AccountHeading, FilterControls, MetricGrid, PageControls, QueryState } from "@/features/account/DashboardParts";
+import { useListFilters } from "@/features/account/listFilters";
+import { dateTime, inrPaise, proofStatuses } from "@/features/account/presentation";
+import { ProofStatus } from "@/features/account/ProofStatus";
+import { useAccountMutation, useAccountQuery } from "@/features/account/requests";
+import { useAccountUpdates } from "@/features/account/useAccountUpdates";
+import { singleImage } from "@/features/auth/schemas";
+import { useSession } from "@/features/auth/session";
+import { minorUnits } from "@/features/market/presentation";
+import api from "@/lib/api";
 
-const SubmitCommission = () => {
-  const [proof, setProof] = useState("");
-  const [amount, setAmount] = useState("");
-  const [comment, setComment] = useState("");
+const schema = z.object({
+  amount: z.string().trim().refine(minorUnits, "Enter a positive rupee amount with up to two decimal places."),
+  comment: z.string().trim().max(2000), proof: singleImage,
+});
 
-  const proofHandler = (e) => {
-    const file = e.target.files[0];
-    setProof(file);
-  };
+function ProofForm({ balance }) {
+  const attempt = useRef(null);
+  const form = useForm({ resolver: zodResolver(schema), defaultValues: { amount: "", comment: "" } });
+  const upload = useAccountMutation(({ body, key }) => api.post("/commission/proof", body, { headers: { "Idempotency-Key": key } }),
+    { scopes: ["commission-proofs", "commission-overview", "commission-settlements"], silent: true });
 
-  const dispatch = useDispatch();
-  const { loading } = useSelector((state) => state.commission);
-  const handlePaymentProof = (e) => {
-    e.preventDefault();
-    const formData = new FormData();
-    formData.append("proof", proof);
-    formData.append("amount", amount);
-    formData.append("comment", comment);
-    dispatch(postCommissionProof(formData));
-  };
+  function submit({ amount, comment, proof }) {
+    if (balance.outstandingMinor > 0 && minorUnits(amount) > balance.outstandingMinor) {
+      form.setError("amount", { message: "The amount exceeds your unpaid commission balance." }, { shouldFocus: true });
+      return;
+    }
+    const [image] = proof;
+    const prior = attempt.current;
+    if (!prior || prior.image !== image || prior.amount !== amount || prior.comment !== comment) {
+      attempt.current = { image, amount, comment, key: crypto.randomUUID() };
+    }
+    const body = new FormData();
+    body.append("amount", amount);
+    body.append("comment", comment);
+    body.append("proof", image);
+    upload.mutate({ body, key: attempt.current.key }, { onSuccess(result) {
+      if (result.data.commissionProof) {
+        form.reset();
+        attempt.current = null;
+      }
+    } });
+  }
 
-  return (
-    <>
-      <section className="w-full ml-0 m-0 h-fit px-5 pt-20 lg:pl-[320px] flex flex-col min-h-screen py-4 justify-start">
-        <div className="bg-white mx-auto w-full h-auto px-2 flex flex-col gap-4 items-center py-4 justify-center rounded-md">
-          <form
-            className="flex flex-col gap-5 w-full"
-            onSubmit={handlePaymentProof}
-          >
-            <h3 className={`text-[#D6482B] text-xl font-semibold mb-2 min-[480px]:text-xl md:text-2xl lg:text-3xl`}>Upload Payment Proof</h3>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Amount</label>
-              <input
-                type="number"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                className="text-[16px] py-2 bg-transparent border-b-[1px] border-b-stone-500 focus:outline-none"
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">
-                Payment Proof (ScreenShot)
-              </label>
-              <input
-                type="file"
-                onChange={proofHandler}
-                className="text-[16px] py-2 bg-transparent border-b-[1px] border-b-stone-500 focus:outline-none"
-              />
-            </div>
-            <div className="flex flex-col gap-2">
-              <label className="text-[16px] text-stone-500">Comment</label>
-              <textarea
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-                rows={7}
-                className="text-[16px] py-2 bg-transparent border-[1px] rounded-md px-1 border-stone-500 focus:outline-none"
-              />
-            </div>
-              <button
-                className="bg-[#d6482b] mx-auto font-semibold hover:bg-[#b8381e] text-xl transition-all duration-300 py-2 px-4 rounded-md text-white my-4"
-                type="submit"
-              >
-                {loading ? "Uploading..." : "Upload Payment Proof"}
-              </button>
-          </form>
-        </div>
-      </section>
-    </>
-  );
-};
+  return <section className="editorial-card space-y-3 p-4 sm:p-6">
+    <h2 className="section-title">Submit commission proof</h2>
+    {balance.outstandingMinor <= 0 && balance.legacyBalance <= 0 ? <p className="muted-copy">You have no unpaid commission.</p> :
+      <FormProvider {...form}><form className="grid gap-3" noValidate onSubmit={form.handleSubmit(submit)}>
+        <FormField name="amount" label="Payment amount (INR)" inputMode="decimal" />
+        <ImageField name="proof" label="Payment proof image" />
+        <FormField name="comment" label="Payment comment (optional)" type="textarea" maxLength={2000} />
+        <RequestFeedback error={upload.error} success={upload.data?.data.message} />
+        <Button type="submit" className="justify-self-start" disabled={upload.isPending}>{upload.isPending ? "Submitting…" : "Submit payment proof"}</Button>
+      </form></FormProvider>}
+  </section>;
+}
+ProofForm.propTypes = { balance: PropTypes.object.isRequired };
 
-export default SubmitCommission;
+const scopes = ["commission-overview", "commission-proofs", "commission-settlements"];
+
+export default function SubmitCommission() {
+  const { data: user } = useSession();
+  const { filters, update, setPage, queryString } = useListFilters(proofStatuses);
+  const balance = useAccountQuery("commission-overview", "/commission/overview", (data) => data.overview, true, { refetchInterval: 20000 });
+  const proofs = useAccountQuery("commission-proofs", `/commission/history?${queryString}`, undefined, true, { refetchInterval: 20000 });
+  const [settlementPage, setSettlementPage] = useState(1);
+  const ledger = useAccountQuery("commission-settlements", `/commission/settlements?page=${settlementPage}&limit=8`, undefined, true, { refetchInterval: 20000 });
+  useAccountUpdates(user?._id, scopes);
+  return <div className="space-y-5">
+    <AccountHeading title="Commission management" description="Review assessed fees, submit payment proof, and follow settlements." />
+    <QueryState query={balance} label="commission totals">{(data) => <>
+      <MetricGrid metrics={[
+        { title: "Outstanding", value: inrPaise(data.outstandingMinor) },
+        { title: "Total assessed", value: inrPaise(data.assessedMinor) },
+        { title: "Total settled", value: inrPaise(data.settledMinor) },
+      ]} />
+      {data.legacyBalance > 0 && <p className="editorial-card p-3 muted-copy">A legacy balance is recorded separately and requires reconciliation.</p>}
+      <ProofForm balance={data} />
+    </>}</QueryState>
+    <section className="space-y-3">
+      <h2 className="section-title">Commission proof history</h2>
+      <FilterControls filters={filters} update={update} statuses={proofStatuses} />
+      <QueryState query={proofs} label="proof history">{({ items, page }) => <>
+        {items.length ? <Table aria-label="Payment proof history">
+          <thead><tr><th scope="col">Submitted</th><th scope="col">Amount</th><th scope="col">Status</th><th scope="col">Review</th></tr></thead>
+          <tbody>{items.map((proof) => <tr key={proof._id}>
+            <td>{dateTime(proof.uploadedAt)}</td><td>{proof.currency ? inrPaise(proof.amountMinor) : `${proof.amount} (legacy)`}</td>
+            <td><ProofStatus status={proof.status} /></td>
+            <td className="max-w-56 whitespace-normal break-words">{proof.reviewReason || (proof.settledAt ? dateTime(proof.settledAt) : "—")}</td>
+          </tr>)}</tbody>
+        </Table> : <State compact title="No payment proofs in this view" />}
+        <PageControls page={page} setPage={setPage} />
+      </>}</QueryState>
+    </section>
+    <section className="space-y-3">
+      <h2 className="section-title">Settlement history</h2>
+      <QueryState query={ledger} label="settlements">{({ items, page }) => <>
+        {items.length ? <Table aria-label="Immutable settlements">
+          <thead><tr><th scope="col">Settled date</th><th scope="col">Amount applied</th><th scope="col">Proof</th></tr></thead>
+          <tbody>{items.map((item) => <tr key={item._id}><td>{dateTime(item.createdAt)}</td><td>{inrPaise(item.amountMinor)}</td>
+            <td className="font-mono text-xs">{item.proofId}</td></tr>)}</tbody>
+        </Table> : <State compact title="No settlements on this page" />}
+        <PageControls page={page} setPage={setSettlementPage} />
+      </>}</QueryState>
+    </section>
+  </div>;
+}

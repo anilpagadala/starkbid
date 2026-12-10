@@ -1,163 +1,52 @@
-import mongoose from "mongoose";
 import { catchAsyncErrors } from "../middlewares/catchAsyncErrors.js";
 import ErrorHandler from "../middlewares/error.js";
-import { Commission } from "../models/commissionSchema.js";
-import { User } from "../models/userSchema.js";
-import { Auction } from "../models/auctionSchema.js";
-import { PaymentProof } from "../models/commissionProofSchema.js";
+import { adminProof, adminProofs, getPrivateProofAsset, listAdminProofs, reconcileSeller } from "../services/commissions.js";
+import { adminDashboard, registrationsByMonth, revenueByMonth } from "../services/analytics.js";
+import { listManagedAuctions } from "../services/auctions.js";
+import { ok } from "../http/responses.js";
+import { reviewProof } from "../engine/commissions.js";
 
-export const deleteAuctionItem = catchAsyncErrors(async (req, res, next) => {
-  const { id } = req.params;
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    return next(new ErrorHandler("Invalid Id format.", 400));
-  }
-  const auctionItem = await Auction.findById(id);
-  if (!auctionItem) {
-    return next(new ErrorHandler("Auction not found.", 404));
-  }
-  await auctionItem.deleteOne();
-  res.status(200).json({
-    success: true,
-    message: "Auction item deleted successfully.",
-  });
+export const getAllPaymentProofs = catchAsyncErrors(async (req, res) => {
+  ok(res, { paymentProofs: await adminProofs() });
 });
-
-export const getAllPaymentProofs = catchAsyncErrors(async (req, res, next) => {
-  let paymentProofs = await PaymentProof.find();
-  res.status(200).json({
-    success: true,
-    paymentProofs,
-  });
+export const getPaymentProofDetail = catchAsyncErrors(async (req, res) => {
+  ok(res, { paymentProofDetail: await adminProof(req.validatedId) });
 });
-
-export const getPaymentProofDetail = catchAsyncErrors(
-  async (req, res, next) => {
-    const { id } = req.params;
-    const paymentProofDetail = await PaymentProof.findById(id);
-    res.status(200).json({
-      success: true,
-      paymentProofDetail,
-    });
-  }
-);
-
-export const updateProofStatus = catchAsyncErrors(async (req, res, next) => {
-  const { id } = req.params;
-  const { amount, status } = req.body;
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    return next(new ErrorHandler("Invalid ID format.", 400));
-  }
-  let proof = await PaymentProof.findById(id);
-  if (!proof) {
-    return next(new ErrorHandler("Payment proof not found.", 404));
-  }
-  proof = await PaymentProof.findByIdAndUpdate(
-    id,
-    { status, amount },
-    {
-      new: true,
-      runValidators: true,
-      useFindAndModify: false,
+export const getPaymentProofMedia = catchAsyncErrors(async (req, res) => {
+  const { publicId, format } = await getPrivateProofAsset(req.validatedId);
+  const { media, settings } = req.app.locals;
+  if (settings.localMedia) {
+    if (req.query.content !== "local") {
+      return res.redirect(302, `/api/v1/superadmin/paymentproof/${req.validatedId}/media?content=local`);
     }
-  );
-  res.status(200).json({
-    success: true,
-    message: "Payment proof amount and status updated.",
-    proof,
-  });
-});
-
-export const deletePaymentProof = catchAsyncErrors(async (req, res, next) => {
-  const { id } = req.params;
-  const proof = await PaymentProof.findById(id);
-  if (!proof) {
-    return next(new ErrorHandler("Payment proof not found.", 404));
+    const image = await media.readPrivate(publicId);
+    return res.type(image.type).send(image.data);
   }
-  await proof.deleteOne();
-  res.status(200).json({
-    success: true,
-    message: "Payment proof deleted.",
-  });
+  return res.redirect(302, media.proofLink(publicId, format));
+});
+export function proofMaintenance(req, res, next) {
+  next(new ErrorHandler("Payment proofs are retained and cannot be deleted.", 503, "MAINTENANCE"));
+}
+export const updatePaymentProof = catchAsyncErrors(async (req, res) => {
+  const proof = await reviewProof(req.validatedId, req.user._id, req.body);
+  ok(res, { message: "Proof review recorded.", proof });
+});
+export const fetchAllUsers = catchAsyncErrors(async (req, res) => {
+  ok(res, await registrationsByMonth(req.validatedQuery.year));
+});
+export const monthlyRevenue = catchAsyncErrors(async (req, res) => {
+  ok(res, await revenueByMonth(req.validatedQuery.year));
+});
+export const getReconciliation = catchAsyncErrors(async (req, res) => {
+  ok(res, { reconciliation: await reconcileSeller(req.validatedId) });
 });
 
-export const fetchAllUsers = catchAsyncErrors(async (req, res, next) => {
-  const users = await User.aggregate([
-    {
-      $group: {
-        _id: {
-          month: { $month: "$createdAt" },
-          year: { $month: "$createdAt" },
-          role: "$role",
-        },
-        count: { $sum: 1 },
-      },
-    },
-    {
-      $project: {
-        month: "$_id.month",
-        year: "$_id.year",
-        role: "$_id.role",
-        count: 1,
-        _id: 0,
-      },
-    },
-    {
-      $sort: { year: 1, month: 1 },
-    },
-  ]);
-
-  const bidders = users.filter((user) => user.role === "Bidder");
-  const auctioneers = users.filter((user) => user.role === "Auctioneer");
-
-  const tranformDataToMonthlyArray = (data, totalMonths = 12) => {
-    const result = Array(totalMonths).fill(0);
-
-    data.forEach((item) => {
-      result[item.month - 1] = item.count;
-    });
-
-    return result;
-  };
-
-  const biddersArray = tranformDataToMonthlyArray(bidders);
-  const auctioneersArray = tranformDataToMonthlyArray(auctioneers);
-
-  res.status(200).json({
-    success: true,
-    biddersArray,
-    auctioneersArray,
-  });
+export const overview = catchAsyncErrors(async (req, res) => {
+  ok(res, { overview: await adminDashboard(req.validatedQuery) });
 });
-
-export const monthlyRevenue = catchAsyncErrors(async (req, res, next) => {
-  const payments = await Commission.aggregate([
-    {
-      $group: {
-        _id: {
-          month: { $month: "$createdAt" },
-          year: { $year: "$createdAt" },
-        },
-        totalAmount: { $sum: "$amount" },
-      },
-    },
-    {
-      $sort: { "_id.year": 1, "_id.month": 1 },
-    },
-  ]);
-
-  const tranformDataToMonthlyArray = (payments, totalMonths = 12) => {
-    const result = Array(totalMonths).fill(0);
-
-    payments.forEach((payment) => {
-      result[payment._id.month - 1] = payment.totalAmount;
-    });
-
-    return result;
-  };
-
-  const totalMonthlyRevenue = tranformDataToMonthlyArray(payments);
-  res.status(200).json({
-    success: true,
-    totalMonthlyRevenue,
-  });
+export const listAuctions = catchAsyncErrors(async (req, res) => {
+  ok(res, await listManagedAuctions(null, req.validatedQuery));
+});
+export const listProofs = catchAsyncErrors(async (req, res) => {
+  ok(res, await listAdminProofs(req.validatedQuery));
 });

@@ -1,27 +1,47 @@
 {
   "dependencies": {
-    "bcrypt": "^5.1.1",
-    "cloudinary": "^2.4.0",
-    "cookie-parser": "^1.4.6",
+    "bcrypt": "6.0.0",
+    "cloudinary": "2.11.0",
+    "cookie-parser": "1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "express-fileupload": "^1.5.1",
-    "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.5.3",
-    "node-cron": "^3.0.3",
-    "nodemailer": "^6.9.14"
+    "express": "4.22.3",
+    "express-rate-limit": "8.7.5",
+    "helmet": "8.3.0",
+    "jsonwebtoken": "9.0.3",
+    "libphonenumber-js": "1.13.18",
+    "mongoose": "9.13.4",
+    "multer": "2.5.0",
+    "nodemailer": "10.6.4",
+    "pino": "10.4.0",
+    "sharp": "0.35.6",
+    "socket.io": "4.8.4",
+    "zod": "4.6.7"
   },
   "name": "backend",
   "version": "1.0.0",
-  "main": "index.js",
-  "devDependencies": {},
+  "main": "server.js",
   "type": "module",
+  "engines": {
+    "node": ">=22.23.5 <23"
+  },
   "scripts": {
     "start": "node server.js",
-    "dev": "nodemon server.js"
+    "dev": "node --watch server.js",
+    "test": "node --test",
+    "inspect-db": "node scripts/inspectDatabase.js",
+    "provision-admin": "node scripts/provisionAdmin.js --create-admin-from-stdin",
+    "dev:local": "node scripts/localDev.js",
+    "seed:demo": "node scripts/seedDemo.js"
   },
   "author": "",
   "license": "ISC",
-  "description": ""
+  "description": "",
+  "overrides": {
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "4.8.4",
+    "supertest": "7.3.2"
+  }
 }

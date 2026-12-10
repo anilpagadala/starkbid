@@ -1,16 +1,8 @@
 import { configureStore } from "@reduxjs/toolkit";
-import userReducer from "./slices/userSlice";
-import commissionReducer from "./slices/commissionSlice";
-import auctionReducer from "./slices/auctionSlice";
-import bidReducer from "./slices/bidSlice";
-import superAdminReducer from "./slices/superAdminSlice";
+import uiReducer from "./ui";
 
-export const store = configureStore({
-  reducer: {
-    user: userReducer,
-    commission: commissionReducer,
-    auction: auctionReducer,
-    bid: bidReducer,
-    superAdmin: superAdminReducer,
-  },
-});
+export function makeStore() {
+  return configureStore({ devTools: import.meta.env.DEV, reducer: { ui: uiReducer } });
+}
+
+export const store = makeStore();

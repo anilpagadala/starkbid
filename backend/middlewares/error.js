@@ -1,37 +1,59 @@
-class ErrorHandler extends Error {
-  constructor(message, statusCode) {
+export default class ErrorHandler extends Error {
+  constructor(message, status = 500, code, fields) {
     super(message);
-    this.statusCode = statusCode;
+    this.status = status;
+    this.code = code;
+    this.fields = fields;
   }
 }
 
-export const errorMiddleware = (err, req, res, next) => {
-  err.message = err.message || "Internal server error.";
-  err.statusCode = err.statusCode || 500;
-
-  if (err.name === "JsonWebTokenError") {
-    const message = "Json web token is invalid, Try again.";
-    err = new ErrorHandler(message, 400);
-  }
-  if (err.name === "TokenExpiredError") {
-    const message = "Json web token is expired, Try again.";
-    err = new ErrorHandler(message, 400);
-  }
-  if (err.name === "CastError") {
-    const message = `Invalid ${err.path}`;
-    err = new ErrorHandler(message, 400);
-  }
-
-  const errorMessage = err.errors
-    ? Object.values(err.errors)
-        .map((error) => error.message)
-        .join(" ")
-    : err.message;
-
-  return res.status(err.statusCode).json({
-    success: false,
-    message: errorMessage,
-  });
+const statusCodes = {
+  400: "BAD_REQUEST",
+  401: "UNAUTHENTICATED",
+  403: "FORBIDDEN",
+  404: "NOT_FOUND",
+  409: "CONFLICT",
+  413: "UPLOAD_LIMIT",
+  422: "INVALID_INPUT",
+  429: "RATE_LIMITED",
+  503: "UNAVAILABLE",
 };
 
-export default ErrorHandler;
+export function notFound(req, res, next) {
+  next(new ErrorHandler("This API route does not exist.", 404));
+}
+
+export function mapError(error) {
+  let failure = error;
+  if (error.name === "MulterError") {
+    const tooLarge = error.code === "LIMIT_FILE_SIZE";
+    failure = new ErrorHandler(tooLarge ? "The image exceeds the upload limit." : "Invalid multipart upload.", tooLarge ? 413 : 422);
+  } else if (error.name === "CastError" || error.name === "ValidationError") {
+    failure = new ErrorHandler("One or more fields are invalid.", 422);
+  } else if (error.type === "entity.parse.failed") {
+    failure = new ErrorHandler("Malformed request body.", 400);
+  } else if (error.type === "entity.too.large") {
+    failure = new ErrorHandler("The request exceeds the size limit.", 413);
+  } else if (error.code === 11000) {
+    failure = new ErrorHandler("The requested value is already in use.", 409);
+  }
+  return failure instanceof ErrorHandler ? failure : new ErrorHandler("An unexpected server error occurred.");
+}
+
+export function errorMiddleware(error, req, res, next) {
+  if (res.headersSent) return next(error);
+  const failure = mapError(error);
+  const status = failure.status;
+  if (status >= 500) {
+    req.app.locals.logger.warn({ requestId: req.id, status, event: "request_failed" });
+  } else if ([401, 403, 429].includes(status)) {
+    req.app.locals.logger.info({ requestId: req.id, status, event: "request_denied" });
+  }
+  return res.status(status).json({
+    success: false,
+    code: failure.code || statusCodes[status] || "INTERNAL_ERROR",
+    message: status === 500 ? "An unexpected server error occurred." : failure.message,
+    ...(failure.fields && { fields: failure.fields }),
+    ...(failure.auction && { auction: failure.auction }),
+  });
+}

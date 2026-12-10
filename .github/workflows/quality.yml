@@ -1,0 +1,51 @@
+name: StarkBid quality gates
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Install locked dependencies
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix frontend
+      - name: Install isolated MongoDB fixture binary
+        run: |
+          set -euo pipefail
+          base=https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.5.tgz
+          curl --fail --retry 3 -LsS "$base" -o "$RUNNER_TEMP/mongo.tgz"
+          curl --fail --retry 3 -LsS "$base.sha256" -o "$RUNNER_TEMP/mongo.sha256"
+          (cd "$RUNNER_TEMP" && printf '%s  mongo.tgz\n' "$(cut -d ' ' -f 1 mongo.sha256)" | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/mongo.tgz" -C "$RUNNER_TEMP"
+          echo "STARKBID_TEST_MONGOD=$RUNNER_TEMP/mongodb-linux-x86_64-ubuntu2404-8.0.5/bin/mongod" >> "$GITHUB_ENV"
+      - name: Lint, syntax, unit and replica-set integration
+        run: |
+          npm run lint --prefix frontend
+          git ls-files 'backend/*.js' | xargs -n1 node --check
+          npm test --prefix frontend
+          npm test --prefix backend
+          npm run build --prefix frontend
+      - name: Playwright
+        working-directory: frontend
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          npm run test:e2e
+      - name: Dependency security audits
+        run: |
+          npm audit --prefix backend --audit-level=high
+          npm audit --prefix frontend --audit-level=high
+      - name: Verify Docker image builds and Compose config
+        run: |
+          docker build -t starkbid-backend:ci backend
+          docker build -t starkbid-frontend:ci frontend
+          STARKBID_LOCAL_JWT="$(openssl rand -hex 32)" docker compose config --quiet
